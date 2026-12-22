@@ -119,21 +119,36 @@ class HuntressClient:
         return {"Authorization": "Basic " + base64.b64encode(pair).decode(), "Accept": "application/json"}
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return (await self.request("GET", path, params=params))[0]
+        return (await self._send("GET", path, params=params))[0]
 
     async def post(self, path: str, body: Any = None) -> Any:
-        return (await self.request("POST", path, body=body))[0]
+        return (await self._send("POST", path, body=body))[0]
 
     async def put(self, path: str, body: Any = None) -> Any:
-        return (await self.request("PUT", path, body=body))[0]
+        return (await self._send("PUT", path, body=body))[0]
 
     async def patch(self, path: str, body: Any = None) -> Any:
-        return (await self.request("PATCH", path, body=body))[0]
+        return (await self._send("PATCH", path, body=body))[0]
 
     async def delete(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return (await self.request("DELETE", path, params=params))[0]
+        return (await self._send("DELETE", path, params=params))[0]
 
     async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        **_unused: Any,
+    ) -> Any:
+        """Generic call for spec-generated tools; paths come from the spec ("/v1/...")."""
+        if not path.startswith("/v1/"):
+            raise ValueError("path must start with /v1/")
+        return (await self._send(method, path[len("/v1/"):], params=params, body=json_body))[0]
+
+    async def _send(
         self, method: str, path: str, params: dict[str, Any] | None = None, body: Any = None
     ) -> tuple[Any, httpx.Response]:
         http = self._http or _get_shared_http_client()
