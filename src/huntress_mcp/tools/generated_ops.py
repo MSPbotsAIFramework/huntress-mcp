@@ -1,7 +1,7 @@
 """Generated from the vendor OpenAPI spec by t725 gen_tools.py. Do not edit by hand."""
 SPEC_VERSION = '1.0.0'
 # Response keys removed wherever they occur: links that open a session, free fields that hold secrets, billing contacts, names of people (T-725 review).
-DROP_FIELDS = ('billing_address', 'shipping_address', 'privacy_contact_email', 'billing_status', 'approved_by', 'created_by', 'username', 'note')
+DROP_FIELDS = ('billing_address', 'shipping_address', 'privacy_contact_email', 'billing_status', 'approved_by', 'created_by', 'username', 'note', 'notes')
 # No live vendor account has called these tools yet; their descriptions say so. Set to False once they have been tested.
 UNTESTED = True
 OPS = [{'name': 'huntress_list_remote_access_connections',

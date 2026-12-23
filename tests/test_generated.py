@@ -118,8 +118,6 @@ def _args(op):
     a = {p["py"]: _val(p) for p in op["params"]}
     if op["body"]:
         a["body"] = _body(op)
-    if op["cls"] in ("write", "high_risk"):
-        a["confirm"] = True
     return a
 
 
@@ -132,6 +130,10 @@ def _app(grant=lambda n: True):
     """One shared app (registering hundreds of tools is slow); the grant policy is swapped per test."""
     _GRANT["fn"] = grant if grant is not None else (lambda n: False)
     return _APP
+
+
+def _schema_props(tool):
+    return (getattr(tool, "parameters", None) or getattr(tool, "inputSchema", None) or {}).get("properties", {})
 
 
 async def _get_tool(app, name):
@@ -226,10 +228,7 @@ async def test_gating_and_meta(name):
         route = mock.route().mock(return_value=httpx.Response(200, json={}))
         assert "unauthorized" in _text(await app.call_tool(name, _args(op)))
         app2 = _app(grant=lambda n: n == name)
-        if op["cls"] in ("write", "high_risk"):
-            a = _args(op)
-            a["confirm"] = False
-            assert "invalid_argument" in _text(await app2.call_tool(name, a))
+        assert "confirm" not in _schema_props(await _get_tool(app2, name))
         # grant for a different tool must not unlock this one
         app3 = _app(grant=lambda n: n != name)
         assert "unauthorized" in _text(await app3.call_tool(name, _args(op)))
@@ -247,7 +246,10 @@ async def test_error_envelope(name):
                 return_value=httpx.Response(status, json={"message": "boom"}))
             data = json.loads(_text(await app.call_tool(name, _args(op))))
         assert data["error"]["code"] == code and data["error"]["http_status"] == status
-        assert data["error"]["retryable"] is (status != 404 and (op["method"] == "GET" or False) and op["cls"] not in ("write", "high_risk"))
+        is_read = op["method"] == "GET" or op["cls"] in ("read", "restricted_read")
+        assert data["error"]["retryable"] is (status == 429 or (status == 500 and is_read))
+        if status == 429 and op["cls"] in ("write", "high_risk"):
+            assert "NOT carried out" in data["error"]["message"]
 
 
 @pytest.mark.asyncio

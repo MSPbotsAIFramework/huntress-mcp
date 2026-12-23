@@ -101,7 +101,8 @@ class HuntressError(Exception):
 
     def to_envelope(self) -> str:
         code, retryable = classify_status(self.status_code)
-        return error_envelope(code, self.message, retryable and not self.write)
+        # a 429 means the change was not carried out, so it can be sent again; any other failed change is never retryable
+        return error_envelope(code, self.message, retryable and (not self.write or self.status_code == 429))
 
 
 def _write_error(status_code: int, *, sent: bool = True, detail: str = "") -> HuntressError:
@@ -117,6 +118,14 @@ def _write_error(status_code: int, *, sent: bool = True, detail: str = "") -> Hu
         "Check in Huntress first; do not run it again before that.",
         write=True,
     )
+
+
+def _rate_limited(detail: str = "") -> HuntressError:
+    """HTTP 429: Huntress refused the change before doing anything, so sending it again later is safe."""
+    msg = "Huntress is rate limiting this key (HTTP 429). The change was NOT carried out. Wait a little, then send it again."
+    if detail:
+        msg += f" ({detail[:300]})"
+    return HuntressError(429, msg, write=True)
 
 
 @dataclass(frozen=True)
@@ -163,15 +172,19 @@ class HuntressClient:
         params: dict[str, Any] | None = None,
         json_body: Any = None,
         headers: dict[str, str] | None = None,
+        read_only: bool = False,
         **_unused: Any,
     ) -> Any:
-        """Generic call for spec-generated tools; paths come from the spec ("/v1/...")."""
+        """Generic call for spec-generated tools; paths come from the spec ("/v1/...").
+
+        ``read_only`` marks a query that needs POST (the SIEM query): it may be retried like a GET.
+        """
         if not path.startswith("/v1/"):
             raise ValueError("path must start with /v1/")
-        return (await self._send(method, path[len("/v1/"):], params=params, body=json_body))[0]
+        return (await self._send(method, path[len("/v1/"):], params=params, body=json_body, read_only=read_only))[0]
 
     async def _send(
-        self, method: str, path: str, params: dict[str, Any] | None = None, body: Any = None
+        self, method: str, path: str, params: dict[str, Any] | None = None, body: Any = None, read_only: bool = False
     ) -> tuple[Any, httpx.Response]:
         http = self._http or _get_shared_http_client()
         url = f"{self.base_url}/{path.lstrip('/')}"
@@ -185,7 +198,7 @@ class HuntressClient:
             error: HuntressError | None = None
             exc: Exception | None = None
             try:
-                resp = await http.request(method, url, params=query, json=body, headers=headers)
+                resp = await http.request(method, url, params=query, json=body, headers=headers, follow_redirects=False)
                 status = resp.status_code
             except httpx.TimeoutException as e:
                 exc, status, error = e, 0, HuntressError(0, f"Timed out calling Huntress ({method} {path})")
@@ -199,7 +212,7 @@ class HuntressClient:
             )
 
             # A change is sent once: after a timeout or a 5xx Huntress may already have done it.
-            write = method != "GET"
+            write = method != "GET" and not read_only
             retryable = not write and (status in (0, 429) or status >= 500)
             if retryable and attempt < _MAX_RETRIES:
                 delay = _retry_delay(resp, attempt)
@@ -213,15 +226,21 @@ class HuntressClient:
                 raise error
             assert resp is not None
             # An unfollowed redirect is no confirmation either.
+            if write and resp.status_code == 429:
+                raise _rate_limited(_error_message(resp, path))
             if resp.status_code >= 400 or (write and resp.status_code >= 300):
                 if write and (resp.status_code >= 500 or resp.status_code == 408 or resp.status_code < 400):
                     raise _write_error(resp.status_code, detail=_error_message(resp, path))
                 raise HuntressError(resp.status_code, _error_message(resp, path), write=write)
             if not resp.content or not resp.content.strip():
+                if write and resp.status_code != 204:  # the API answers a change with a record; nothing at all proves nothing
+                    raise _write_error(resp.status_code, detail="empty answer")
                 return None, resp
             try:
                 return resp.json(), resp
             except ValueError:
+                if write:
+                    raise _write_error(resp.status_code, detail="answer is not JSON") from None
                 return {"raw_response": resp.text[:2000]}, resp
 
 

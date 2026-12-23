@@ -3,10 +3,11 @@
 Every generated tool (reads included) is shipped switched off: it carries
 _meta.requiresExplicitGrant=true and is listed and run only for requests that ask for it
 (explicit.py). Without a check_grant callable none is registered at all.
-Write and high_risk tools additionally need confirm=true. Responses are trimmed.
+A write is sent once and never repeated; its tool description says what it changes. Responses are trimmed.
 """
 import inspect
 import json
+import re
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote
 
@@ -15,6 +16,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import explicit
+from . import generated_notes
 from .generated_ops import OPS
 from . import generated_ops as _gops
 
@@ -29,6 +31,8 @@ UNTESTED = getattr(_gops, "UNTESTED", False)
 # no protection for tools that change data or return secrets: those stay out until something stronger decides (T-725).
 SERVED = ("read",)
 
+UNKNOWN = "Result unknown: the vendor gave no clear answer. The change may already have been carried out. Check in the vendor's portal first; do not run it again before that."
+
 MAX_CHARS = 24000
 MAX_ITEMS = 50
 MAX_STR = 600
@@ -42,9 +46,41 @@ def error_envelope(code: str, message: str, retryable: bool = False, status: int
     return json.dumps({"error": err}, ensure_ascii=False)
 
 
+def _withheld_name(name: Any) -> bool:
+    n = (name.get("name") if isinstance(name, dict) else name)
+    n = str(n).strip("`").lower()
+    return n in DROP_FIELDS or n.rsplit(".", 1)[-1] in DROP_FIELDS
+
+
+def _strip_columnar(o: dict) -> dict:
+    """Columnar answers ({"columns": [...], "values": [[...]]}): remove withheld columns from columns and every row by position."""
+    cols = o.get("columns")
+    if not isinstance(cols, list):
+        return o
+    keep = [i for i, c in enumerate(cols) if not _withheld_name(c)]
+    if len(keep) == len(cols):
+        return o
+    out = dict(o)
+    out["columns"] = [cols[i] for i in keep]
+    for k in ("values", "rows"):
+        rows = o.get(k)
+        if isinstance(rows, list):
+            out[k] = [[r[i] for i in keep if i < len(r)] if isinstance(r, (list, tuple)) else r for r in rows]
+    return out
+
+
+def withheld_in_query(text: str) -> str | None:
+    """Return the first DROP_FIELDS name that appears as a word in a free-form query, else None."""
+    for f in sorted(DROP_FIELDS):
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(f) + r"(?![A-Za-z0-9_])", text, re.IGNORECASE):
+            return f
+    return None
+
+
 def slim(o: Any, depth: int = 0) -> Any:
     """Drop DROP_FIELDS and empty values, cap long strings and lists so responses stay small."""
     if isinstance(o, dict):
+        o = _strip_columnar(o)
         out = {}
         for k, v in o.items():
             if str(k).lower() in DROP_FIELDS:
@@ -78,10 +114,33 @@ def _deep(prefix: str, v: Any, out: dict) -> None:
         out[prefix] = v
 
 
+def _next_token(data: Any) -> str | None:
+    paging = data.get("pagination") if isinstance(data, dict) else None
+    token = paging.get("next_page_token") if isinstance(paging, dict) else None
+    return token if isinstance(token, str) and token else None
+
+
+def _more_items(data: Any) -> bool:
+    return isinstance(data, dict) and any(isinstance(v, list) and len(v) > MAX_ITEMS for v in data.values())
+
+
 def render(data: Any) -> str:
-    text = json.dumps(slim(data), ensure_ascii=False, separators=(",", ":"))
-    if len(text) > MAX_CHARS:
-        text = json.dumps({"truncated": True, "partial": text[:MAX_CHARS]}, ensure_ascii=False)
+    slimmed = slim(data)
+    text = json.dumps(slimmed, ensure_ascii=False, separators=(",", ":"))
+    token = _next_token(data)
+    cut = len(text) > MAX_CHARS
+    items_cut = _more_items(data)
+    if not (cut or token or items_cut):
+        return text
+    how = []
+    if cut or items_cut:
+        how.append(f"This answer was cut to {MAX_ITEMS} items / {MAX_CHARS} characters; repeat the call with a smaller limit to see every item of a page.")
+    if token:
+        how.append(f"More results exist: call again with the same arguments and page_token={token}.")
+    if cut:
+        return json.dumps({"truncated": True, "next_page_token": token, "how_to_continue": " ".join(how), "partial": text[:MAX_CHARS]}, ensure_ascii=False)
+    if isinstance(slimmed, dict):
+        return json.dumps({**slimmed, "how_to_continue": " ".join(how)}, ensure_ascii=False, separators=(",", ":"))
     return text
 
 
@@ -112,8 +171,8 @@ def _ptype(p):
 
 def _build_fn(op, client_factory, check_grant, guard=None):
     gated = True  # every generated tool is off by default (lead supplement 2026-12-22 11:45), reads included
-    confirm_needed = op["cls"] in ("write", "high_risk")
-    is_write = confirm_needed or op["method"] != "GET"  # writes (incl. GET-typed writes) are never marked retryable
+    # a change is sent once; a read may use POST (a query with a JSON body)
+    is_write = op["cls"] in ("write", "high_risk") or (op["method"] != "GET" and op["cls"] not in ("read", "restricted_read"))
     sig = []
     for p in op["params"]:
         desc = p["desc"] or p["wire"]
@@ -136,17 +195,16 @@ def _build_fn(op, client_factory, check_grant, guard=None):
             sig.append(inspect.Parameter("body", inspect.Parameter.KEYWORD_ONLY, annotation=ann))
         else:
             sig.append(inspect.Parameter("body", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=ann | None))
-    if confirm_needed:
-        sig.append(inspect.Parameter(
-            "confirm", inspect.Parameter.KEYWORD_ONLY, default=False,
-            annotation=Annotated[bool, Field(description="Must be true to execute this change")]))
     sig.sort(key=lambda x: x.default is not inspect.Parameter.empty)
 
     async def fn(**kw):
         if gated and (check_grant is None or check_grant(op["name"]) is not True):
             return error_envelope("unauthorized", "Explicit grant required")
-        if confirm_needed and kw.pop("confirm", False) is not True:
-            return error_envelope("invalid_argument", "Explicit confirmation required (confirm=true)")
+        q = kw.get("body")
+        if isinstance(q, dict) and isinstance(q.get("esql"), str):  # free-form query: it must not name a withheld field
+            hit = withheld_in_query(q["esql"])
+            if hit:
+                return error_envelope("invalid_argument", f"This query names '{hit}', which is withheld by this server. Remove it and use KEEP with other fields; withheld columns are also removed from every answer.")
         client = client_factory()
         if client is None:
             return error_envelope("not_configured", "No credentials configured for this vendor.")
@@ -193,8 +251,10 @@ def _build_fn(op, client_factory, check_grant, guard=None):
             kwargs[EXTRA_PARAM["kwarg"]] = kw[EXTRA_PARAM["name"]]
         if op.get("scopes"):
             kwargs["scopes"] = op["scopes"]
-        if confirm_needed and op["method"] == "GET":  # GET-typed operation that changes state: client must not retry it
+        if is_write and op["method"] == "GET":  # GET-typed operation that changes state: client must not retry it
             kwargs["side_effect"] = True
+        if not is_write and op["method"] != "GET":  # a read sent as POST: safe to retry like a GET
+            kwargs["read_only"] = True
         if guard is not None and op.get("g"):
             kwargs["op"] = op
             kwargs["args"] = dict(kw)
@@ -212,21 +272,30 @@ def _build_fn(op, client_factory, check_grant, guard=None):
         try:
             data = await client.request(op["method"], path, **kwargs)
         except httpx.HTTPError:
-            return error_envelope("upstream_error", "Network error calling the vendor API.", not is_write)
+            return error_envelope("upstream_error", UNKNOWN if is_write else "Network error calling the vendor API.", not is_write)
         except Exception as exc:  # vendor client errors carry status_code
             st = getattr(exc, "status_code", None)
             if st is None:  # network error / timeout / any client failure without an HTTP status: envelope, never a bare ToolError
-                return error_envelope("upstream_error", "Network error calling the vendor API." + (" Could not confirm the change. Verify before retrying." if is_write else ""), not is_write)
+                return error_envelope("upstream_error", UNKNOWN if is_write else "Network error calling the vendor API.", not is_write)
             code = {400: "invalid_argument", 401: "unauthorized", 403: "unauthorized", 404: "not_found",
                     409: "conflict", 422: "invalid_argument", 429: "rate_limited"}.get(st, "upstream_error")
             if getattr(exc, "_code", None) and callable(getattr(exc, "to_envelope", None)):
                 return exc.to_envelope()  # vendor error with an explicit, actionable code (e.g. delegation not configured)
+            if is_write and getattr(exc, "write", False) and callable(getattr(exc, "to_envelope", None)):
+                env = json.loads(exc.to_envelope())  # the client already worded it: refused (real reason), not sent, rate limited, or result unknown
+                if st:
+                    env["error"]["http_status"] = st
+                return json.dumps(env, ensure_ascii=False)
             msg = str(exc)
-            if is_write:
-                msg = "Could not confirm the change. Verify before retrying."
-            return error_envelope(code, msg, (not is_write) and (st in (0, 429) or st >= 500), st)
+            refused = 400 <= st < 500 and st != 408
+            if is_write and not refused and st != 429:
+                msg = UNKNOWN
+            again = st == 429 or ((not is_write) and (st == 0 or st >= 500))
+            if st == 429 and is_write:
+                msg = "Rate limited (HTTP 429). The change was NOT carried out. Wait a little, then send it again."
+            return error_envelope(code, msg, again, st)
         if data is None:
-            return json.dumps({"ok": True})
+            return json.dumps({"ok": True}) if is_write else json.dumps({"empty": True, "note": "The vendor answered without any content."})
         return render(data)
 
     fn.__signature__ = inspect.Signature(sig, return_annotation=str)
@@ -257,8 +326,10 @@ def register(mcp, client_factory, *, check_grant=None, existing=(), guard=None, 
             continue  # guarded ops are never exposed without their guardrail hook (fail closed)
         gated = True
         meta = {"category": "generated", "tags": ["generated", op["cls"]], "requiresExplicitGrant": gated}
-        note = {"read": "", "restricted_read": " [sensitive data]", "write": " [write: needs confirm=true]",
-                "high_risk": " [high risk: needs confirm=true]"}[op["cls"]]
+        note = {"read": "", "restricted_read": " [sensitive data]", "write": " [changes data]",
+                "high_risk": " [high risk: changes or removes data]"}[op["cls"]]
+        if op["name"] in generated_notes.EFFECTS:
+            note += " " + generated_notes.EFFECTS[op["name"]]
         if UNTESTED:
             note += " [not yet tested with a live account]"
         _add_tool(
