@@ -10,7 +10,7 @@ READS = [op for op in OPS if op["cls"] == "read"]
 
 
 def test_number_of_served_reads():
-    assert len(READS) == 36
+    assert len(READS) == 33
 
 
 def test_dropped_keys_never_leave_at_any_depth(monkeypatch):
@@ -31,5 +31,5 @@ def test_untested_tools_say_so():
     assert all(("not yet tested with a live account" in t.description) is generated.UNTESTED for t in tools)
 
 
-def test_billing_contacts_are_dropped():
-    assert {"billing_address", "shipping_address", "privacy_contact_email", "billing_status"} <= generated.DROP_FIELDS
+def test_billing_contacts_and_people_are_dropped():
+    assert {"billing_address", "shipping_address", "privacy_contact_email", "billing_status", "approved_by", "created_by", "username", "note"} <= generated.DROP_FIELDS

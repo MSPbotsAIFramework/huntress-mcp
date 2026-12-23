@@ -78,7 +78,7 @@ def test_list_with_the_header_adds_marked_reads(rpc):
 
 
 def test_a_new_tool_is_refused_without_the_header(rpc):
-    name = "huntress_list_signals"
+    name = "huntress_list_agents"
     assert name in NEW_READS
     refused = rpc("tools/call", {"name": name, "arguments": {}})
     assert refused["isError"] and "Unknown tool" in refused["content"][0]["text"]

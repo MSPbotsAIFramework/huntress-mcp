@@ -1,7 +1,7 @@
 """Generated from the vendor OpenAPI spec by t725 gen_tools.py. Do not edit by hand."""
 SPEC_VERSION = '1.0.0'
-# Response keys removed wherever they occur: links that open a session, free fields that hold secrets, billing contacts (T-725 review).
-DROP_FIELDS = ('billing_address', 'shipping_address', 'privacy_contact_email', 'billing_status')
+# Response keys removed wherever they occur: links that open a session, free fields that hold secrets, billing contacts, names of people (T-725 review).
+DROP_FIELDS = ('billing_address', 'shipping_address', 'privacy_contact_email', 'billing_status', 'approved_by', 'created_by', 'username', 'note')
 # No live vendor account has called these tools yet; their descriptions say so. Set to False once they have been tested.
 UNTESTED = True
 OPS = [{'name': 'huntress_list_remote_access_connections',
@@ -2239,7 +2239,7 @@ OPS = [{'name': 'huntress_list_remote_access_connections',
  {'name': 'huntress_account_list_signals',
   'method': 'GET',
   'path': '/v1/accounts/{account_id}/signals',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'List Signals. Shows details of Signals belonging to the account associated with your API credentials. Signals are used to '
              'highlight interesting user or system behaviors that an analyst can reference during a cyber investigation. A detected Signal '
              'could be as broad and low fidelity as the detection of a command line user running whoami, or it could be as specific and '
@@ -2360,7 +2360,7 @@ OPS = [{'name': 'huntress_list_remote_access_connections',
  {'name': 'huntress_account_get_signal',
   'method': 'GET',
   'path': '/v1/accounts/{account_id}/signals/{id}',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'Get Signal. Shows details of a single Signal belonging to the account associated with your API credentials. Signals are used '
              'to highlight interesting user or system behaviors that an analyst can reference during a cyber investigation. A detected '
              'Signal could be as broad and low fidelity as the detection of a command line user running whoami, or it could be as '
@@ -3948,7 +3948,7 @@ OPS = [{'name': 'huntress_list_remote_access_connections',
  {'name': 'huntress_list_signals',
   'method': 'GET',
   'path': '/v1/signals',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'List Signals. Shows details of Signals belonging to the account associated with your API credentials. Signals are used to '
              'highlight interesting user or system behaviors that an analyst can reference during a cyber investigation. A detected Signal '
              'could be as broad and low fidelity as the detection of a command line user running whoami, or it could be as specific and '
