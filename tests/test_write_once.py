@@ -52,7 +52,7 @@ async def test_unclear_write_is_sent_once_and_says_so(upstream, outcome, write):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("write", WRITES)
-@pytest.mark.parametrize("outcome", [400, 401, 403, 404, 409, 422, 429, *NOT_SENT])
+@pytest.mark.parametrize("outcome", [400, 401, 403, 404, 409, 422, *NOT_SENT])
 async def test_refused_or_never_sent_is_not_called_unclear(upstream, outcome, write):
     error = await failure(upstream(outcome), write)
     assert len(upstream.seen) == 1
@@ -66,3 +66,13 @@ async def test_reads_are_still_retried(upstream, outcome):
     error = await failure(upstream(outcome), "GET")
     assert len(upstream.seen) == api._MAX_RETRIES + 1
     assert error["retryable"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", WRITES)
+async def test_rate_limited_write_was_not_done_and_can_be_sent_again(upstream, write):
+    error = await failure(upstream(429), write)
+    assert len(upstream.seen) == 1
+    assert error["retryable"] is True and error["code"] == "rate_limited"
+    assert "NOT carried out" in error["message"] and "send it again" in error["message"]
+    assert "may already" not in error["message"]
