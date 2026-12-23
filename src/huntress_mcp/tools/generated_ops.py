@@ -4,6 +4,12 @@ SPEC_VERSION = '1.0.0'
 DROP_FIELDS = ('billing_address', 'shipping_address', 'privacy_contact_email', 'billing_status', 'approved_by', 'created_by', 'username', 'note', 'notes', 'author')
 # No live vendor account has called these tools yet; their descriptions say so. Set to False once they have been tested.
 UNTESTED = True
+# The organization key registers agents into an organization: treated as a secret, never returned by a generated tool.
+DROP_PATTERN = r"(^|[.`])(" + "|".join(DROP_FIELDS + ("organization_key", "key")) + r")`?$"
+# SIEM answers come as {"columns": [...], "values": [[...]]}: withheld columns are removed by position.
+COLUMNAR = True
+# The SIEM query is a read that needs POST: the client may repeat it like a GET.
+READ_POST_KWARGS = {"read_only": True}
 OPS = [{'name': 'huntress_list_remote_access_connections',
   'method': 'GET',
   'path': '/v1/remote_access/connections',

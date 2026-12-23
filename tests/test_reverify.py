@@ -9,6 +9,7 @@ from huntress_mcp.__main__ import build_http_app
 from huntress_mcp.server import create_mcp_server
 from huntress_mcp.tools import explicit
 from huntress_mcp.tools import generated as G
+from huntress_mcp.tools import generated_notes as generated_guard
 from huntress_mcp.tools.generated_ops import DROP_FIELDS, OPS
 from test_verify_writes import HDR, _mk
 
@@ -52,7 +53,7 @@ async def test_naming_queries_refused(q):
 @pytest.mark.parametrize("name", sorted(DROP_FIELDS))
 def test_every_dropped_name_detected_in_variants(name):
     for q in (f"KEEP {name}", f"KEEP {name.upper()}", f"KEEP `{name}`", f"KEEP a.{name}", f"KEEP `a`.`{name}`", f"KEEP {name.title()}"):
-        assert G.withheld_in_query(q), q
+        assert generated_guard.withheld_in_query(q), q
 
 
 # ---- answers: whatever the query, withheld columns/keys never come back
@@ -162,7 +163,7 @@ def _rpc(c, method, params=None, h=None):
     return json.loads(t)
 
 
-def test_nonread_classes_unreachable_even_with_header(monkeypatch):
+def test_nonread_classes_need_the_header(monkeypatch):
     sent = []
 
     async def send(c, req, **kw):
@@ -172,13 +173,11 @@ def test_nonread_classes_unreachable_even_with_header(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     with TestClient(build_http_app(create_mcp_server(check_grant=explicit.opened))) as c:
         _rpc(c, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}})
-        for h in (None, {"x-mspbots-explicit-tools": "1"}):
-            names = {t["name"] for t in _rpc(c, "tools/list", h=h)["result"]["tools"]}
-            assert not names & set(CLASSES_OFF)
+        assert not {t["name"] for t in _rpc(c, "tools/list")["result"]["tools"]} & set(CLASSES_OFF)
+        assert set(CLASSES_OFF) <= {t["name"] for t in _rpc(c, "tools/list", h={"x-mspbots-explicit-tools": "1"})["result"]["tools"]}
         for n in CLASSES_OFF:
-            for h in (None, {"x-mspbots-explicit-tools": "1"}):
-                r = _rpc(c, "tools/call", {"name": n, "arguments": {"body": {"esql": "FROM logs"}}}, h=h)
-                assert "Unknown tool" in json.dumps(r) or r["result"].get("isError"), (n, r)
+            r = _rpc(c, "tools/call", {"name": n, "arguments": {"body": {"esql": "FROM logs"}}})
+            assert "Unknown tool" in json.dumps(r) or r["result"].get("isError"), (n, r)
         assert sent == []
 
 

@@ -6,11 +6,11 @@ import json
 from huntress_mcp.tools import explicit, generated
 from huntress_mcp.tools.generated_ops import OPS
 
-READS = [op for op in OPS if op["cls"] == "read"]
+READS = list(OPS)
 
 
-def test_number_of_served_reads():
-    assert len(READS) == 33
+def test_number_of_generated_tools():
+    assert len(READS) == 100
 
 
 def test_dropped_keys_never_leave_at_any_depth(monkeypatch):
@@ -33,3 +33,8 @@ def test_untested_tools_say_so():
 
 def test_billing_contacts_and_people_are_dropped():
     assert {"billing_address", "shipping_address", "privacy_contact_email", "billing_status", "approved_by", "created_by", "username", "note"} <= generated.DROP_FIELDS
+
+
+def test_organization_key_is_never_returned_by_a_generated_tool():
+    body = {"organizations": [{"id": 1, "name": "o", "key": "SECRETKEY", "organization_key": "SECRETKEY"}], "x": {"`key`": "SECRETKEY"}}
+    assert "SECRETKEY" not in generated.render(body)

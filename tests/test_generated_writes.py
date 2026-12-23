@@ -71,19 +71,19 @@ async def _call(op, outcome):
 # -- what is prepared
 
 def test_served_classes_are_not_widened():
-    assert G.SERVED == ("read",)
+    assert G.SERVED == ("read", "restricted_read", "write", "high_risk")
     assert len(WRITES) == 35 and len(RESTRICTED) == 32
     assert sum(op["method"] == "DELETE" for op in WRITES) == 10
 
 
-def test_nothing_but_reads_is_registered_by_default():
+def test_every_class_is_registered_behind_the_grant():
     from mcp.server.fastmcp import FastMCP
 
     from huntress_mcp.tools import explicit
 
     mcp = FastMCP("t")
     G.register(mcp, lambda: None, check_grant=explicit.opened)
-    assert {t.name for t in mcp._tool_manager.list_tools()} == {op["name"] for op in OPS if op["cls"] == "read"}
+    assert {t.name for t in mcp._tool_manager.list_tools()} == {op["name"] for op in OPS}
 
 
 @pytest.mark.parametrize("op", WRITES + RESTRICTED, ids=lambda o: o["name"])

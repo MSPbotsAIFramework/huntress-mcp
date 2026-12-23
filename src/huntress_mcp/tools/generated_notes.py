@@ -2,6 +2,10 @@
 
 Appended to the tool description by generated.py. Written against the vendor's public API documentation.
 """
+import re
+from typing import Any
+
+from . import generated_ops as _ops
 
 _ASYNC = "Carried out asynchronously by Huntress."
 _ID = "The answer holds the record; keep its id."
@@ -57,8 +61,8 @@ EFFECTS = {
     "huntress_account_list_memberships": "Returns portal users with names and emails (people's data).",
     "huntress_account_get_membership": "Returns one portal user with name and email (people's data).",
     "huntress_list_memberships": "Returns portal users with names and emails (people's data).",
-    "huntress_account_list_incident_report_comments": "Returns comments with the author's name.",
-    "huntress_list_incident_report_comments": "Returns comments with the author's name.",
+    "huntress_account_list_incident_report_comments": "Returns comments (the author's name is withheld).",
+    "huntress_list_incident_report_comments": "Returns comments (the author's name is withheld).",
     "huntress_account_list_pdf_reports": "Returns report records with download links for the PDF (links are not secrets but give access to the report).",
     "huntress_account_get_pdf_report": "Returns a report record with a download link for the PDF.",
     "huntress_list_pdf_reports": "Returns report records with download links for the PDF.",
@@ -68,7 +72,7 @@ EFFECTS = {
 for _n in ("huntress_list_organizations", "huntress_account_list_organizations", "huntress_account_get_organization"):
     EFFECTS[_n] = "Returns organizations with report recipient emails and tags (people's data)."
 for _n in ("huntress_list_summary_reports", "huntress_account_list_summary_reports", "huntress_account_get_summary_report"):
-    EFFECTS[_n] = "Returns summary reports with the analyst's name and notes and incident details about hosts and users."
+    EFFECTS[_n] = "Returns summary reports with the analyst's name and incident details (notes are withheld) about hosts and users."
 for _n in ("huntress_list_signals", "huntress_account_list_signals", "huntress_account_get_signal"):
     EFFECTS[_n] = "Returns signals with free-form details about entities, hosts and users (may name people)."
 for _n in ("huntress_list_reseller_invoices", "huntress_get_reseller_invoice", "huntress_list_account_usage_line_items",
@@ -77,3 +81,83 @@ for _n in ("huntress_list_reseller_invoices", "huntress_get_reseller_invoice", "
     EFFECTS[_n] = "Returns billing data (amounts, usage, receipt links)."
 for _n in ("huntress_list_reseller_subscriptions", "huntress_get_reseller_subscription", "huntress_list_trials", "huntress_get_trial"):
     EFFECTS[_n] = "Returns subscription or trial terms (commitments, renewal dates)."
+
+
+# ---- guard for the free-form SIEM query: it must not name a withheld field
+_ESQL_KEYS = frozenset({"esql", "page_token", "range_start", "range_end"})
+_DROP = frozenset(k.lower() for k in getattr(_ops, "DROP_FIELDS", ()))
+
+
+def withheld_in_query(text: str) -> str | None:
+    """Return the first withheld field name that appears as a word in a free-form query, else None."""
+    for f in sorted(_DROP):
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(f) + r"(?![A-Za-z0-9_])", text, re.IGNORECASE):
+            return f
+    return None
+
+
+def _all_strings(o: Any):
+    """Yield every string (keys and values) at any depth."""
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for k, v in o.items():
+            yield from _all_strings(k)
+            yield from _all_strings(v)
+    elif isinstance(o, (list, tuple)):
+        for v in o:
+            yield from _all_strings(v)
+
+
+async def esql_guard(op, kw, client):
+    from .generated import error_envelope  # late: generated imports this module
+    if op["name"] != "huntress_execute_esql_query":
+        return None
+    q = kw.get("body")
+    if not isinstance(q, dict) or not isinstance(q.get("esql"), str) or set(q) - _ESQL_KEYS:
+        return error_envelope("invalid_argument", "Body must be an object with a string 'esql' and only the keys esql, page_token, range_start, range_end.")
+    hit = next((h for t in _all_strings(q) if (h := withheld_in_query(t))), None)
+    if hit:
+        return error_envelope("invalid_argument", f"This query names '{hit}', which is withheld by this server. Remove it and use KEEP with other fields; withheld columns are also removed from every answer.")
+    return None
+
+
+GUARD = esql_guard
+
+
+# ---- paging: Huntress pages with an opaque page_token
+def _next_token(data: Any) -> str | None:
+    paging = data.get("pagination") if isinstance(data, dict) else None
+    token = paging.get("next_page_token") if isinstance(paging, dict) else None
+    return token if isinstance(token, str) and token else None
+
+
+def shape(op, kw, data) -> str | None:
+    import json
+    from . import generated as g
+    params = frozenset(p["py"] for p in op["params"])
+    if op["name"] == "huntress_execute_esql_query":
+        hint = "add LIMIT 50 to the query to see every row of a page"
+    else:
+        hint = "repeat the call with a smaller limit to see every item of a page" if "limit" in params else "narrow the query to see every item"
+    text = json.dumps(g.slim(data, hint=hint), ensure_ascii=False, separators=(",", ":"))
+    token = _next_token(data)
+    cut = len(text) > g.MAX_CHARS
+    items_cut = isinstance(data, dict) and any(isinstance(v, list) and len(v) > g.MAX_ITEMS for v in data.values())
+    if not (cut or token or items_cut):
+        return text
+    how = []
+    if cut or items_cut:
+        how.append(f"This answer was cut to {g.MAX_ITEMS} items / {g.MAX_CHARS} characters; {hint}.")
+    if token:
+        skipped = " Rows cut from this answer are NOT in the next page; get them first with a smaller limit." if (cut or items_cut) else ""
+        how.append(f"More results exist: call again with the same arguments and page_token={token}.{skipped}")
+    if cut:
+        return json.dumps({"truncated": True, "next_page_token": token, "how_to_continue": " ".join(how), "partial": text[:g.MAX_CHARS]}, ensure_ascii=False)
+    slimmed = json.loads(text)
+    if isinstance(slimmed, dict):
+        return json.dumps({**slimmed, "how_to_continue": " ".join(how)}, ensure_ascii=False, separators=(",", ":"))
+    return text
+
+
+SHAPE = shape

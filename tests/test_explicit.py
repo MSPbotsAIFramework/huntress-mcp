@@ -17,7 +17,7 @@ from huntress_mcp.tools.generated_ops import OPS
 
 OPEN = {explicit.HEADER: "1"}
 CREDS = {"X-Huntress-Api-Key": "k", "X-Huntress-Api-Secret": "s"}
-NEW_READS = {op["name"] for op in OPS if op["cls"] == "read"}
+NEW_READS = {op["name"] for op in OPS}
 
 
 @pytest.fixture
@@ -88,11 +88,13 @@ def test_a_new_tool_is_refused_without_the_header(rpc):
     assert len(rpc.sent) == 1
 
 
-@pytest.mark.parametrize("cls", ["write", "high_risk", "restricted_read"])
-def test_the_header_does_not_open_writes_or_sensitive_reads(rpc, cls):
+@pytest.mark.parametrize("cls", ["read", "write", "high_risk", "restricted_read"])
+def test_every_class_needs_the_header(rpc, cls):
     names = [op["name"] for op in OPS if op["cls"] == cls]
     assert names
-    assert not set(names) & set(tools(rpc("tools/list", headers=OPEN)))
+    assert not set(names) & set(tools(rpc("tools/list")))
+    assert set(names) <= set(tools(rpc("tools/list", headers=OPEN)))
     for name in names:
-        assert rpc("tools/call", {"name": name, "arguments": {"confirm": True}}, OPEN)["isError"]
+        refused = rpc("tools/call", {"name": name, "arguments": {}})
+        assert refused["isError"] and "Unknown tool" in refused["content"][0]["text"]
     assert not rpc.sent

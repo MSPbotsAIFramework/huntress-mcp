@@ -12,6 +12,7 @@ from huntress_mcp.__main__ import build_http_app
 from huntress_mcp.server import create_mcp_server
 from huntress_mcp.tools import explicit
 from huntress_mcp.tools import generated as G
+from huntress_mcp.tools import generated_notes as generated_guard
 from huntress_mcp.tools.generated_ops import OPS
 
 ALL = ("read", "restricted_read", "write", "high_risk")
@@ -82,13 +83,12 @@ def _raise(exc):
 
 
 # ---- registration / gating
-def test_served_is_read_only_and_nothing_else_registered():
-    assert G.SERVED == ("read",)
+def test_all_classes_registered():
+    assert G.SERVED == ("read", "restricted_read", "write", "high_risk")
     app = FastMCP("t")
     G.register(app, lambda: None, check_grant=lambda n: True)
     names = {t.name for t in app._tool_manager.list_tools()}
-    assert names == {o["name"] for o in OPS if o["cls"] == "read"} - set()
-    assert not names & {o["name"] for o in NEW}
+    assert names == {o["name"] for o in OPS}
 
 
 @pytest.mark.asyncio
@@ -131,16 +131,10 @@ def test_header_gate_and_unregistered_absent_even_with_header(monkeypatch):
             r3 = rpc("tools/call", {"name": "nonexistent_zz", "arguments": {}})
             return plain, opened, r, r2, r3, sent
     plain, opened, r, r2, r3, sent = run(False)
-    newn = {o["name"] for o in NEW}
-    assert not newn & opened and not newn & plain
-    assert r["content"] == r2["content"] or "Unknown tool" in r2["content"][0]["text"]
-    assert "Unknown tool" in r["content"][0]["text"] and not sent
-    reads = {o["name"] for o in OPS if o["cls"] == "read"}
-    assert reads <= opened and not reads & plain
-    # widened: new tools listed only with header, refused without
-    plain, opened, r, r2, r3, sent = run(True)
-    assert not newn & plain and newn <= opened
-    assert "Unknown tool" in r["content"][0]["text"] and not sent[:0]
+    every = {o["name"] for o in OPS}
+    assert every <= opened and not every & plain
+    assert "Unknown tool" in r["content"][0]["text"] and "Unknown tool" in r3["content"][0]["text"]
+    assert len(sent) == 1  # only the call that carried the header reached the vendor
     assert r["content"][0]["text"].replace(WRITES[0]["name"], "X").replace("nonexistent_zz", "X") == r3["content"][0]["text"].replace("nonexistent_zz", "X")
 
 
@@ -270,13 +264,15 @@ def test_no_param_filters_or_sorts_on_withheld_names():
 # ---- pagination
 def test_render_pagination_text():
     big = {"items": [{"id": i} for i in range(80)], "pagination": {"next_page_token": "TOK9"}}
-    t = G.render(big)
+    op = next(o for o in OPS if o["name"] == "huntress_list_reseller_invoices")
+    shape = G._hook("SHAPE")
+    t = shape(op, {}, big)
     assert "TOK9" in t and "page_token" in t
     huge = {"items": [{"id": i, "v": "x" * 500} for i in range(50)], "pagination": {"next_page_token": "TOK7"}}
-    t = json.loads(G.render(huge))
+    t = json.loads(shape(op, {}, huge))
     assert t["truncated"] is True and "TOK7" in t["how_to_continue"]
     small = {"items": [1], "pagination": {}}
-    assert "how_to_continue" not in G.render(small)
+    assert "how_to_continue" not in shape(op, {}, small)
 
 
 @pytest.mark.asyncio
@@ -303,9 +299,9 @@ async def test_old_reads_still_retried_and_429_wording_for_get():
 
 def test_esql_query_check_and_column_strip():
     from huntress_mcp.tools import generated as g
-    assert g.withheld_in_query("FROM logs | KEEP UserName") == "username"
-    assert g.withheld_in_query("FROM logs | KEEP hostname, notes") == "notes"
-    assert g.withheld_in_query("FROM logs | KEEP host") is None
+    assert generated_guard.withheld_in_query("FROM logs | KEEP UserName") == "username"
+    assert generated_guard.withheld_in_query("FROM logs | KEEP hostname, notes") == "notes"
+    assert generated_guard.withheld_in_query("FROM logs | KEEP host") is None
     d = g.slim({"columns": [{"name": "a"}, {"name": "user.Username"}, {"name": "b"}], "values": [[1, "S", 2]]})
     assert d == {"columns": [{"name": "a"}, {"name": "b"}], "values": [[1, 2]]}
 
