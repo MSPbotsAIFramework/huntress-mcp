@@ -123,7 +123,7 @@ Errors come back as a JSON envelope instead of an exception:
 
 `code` is one of `not_configured`, `unauthorized`, `not_found`, `invalid_argument`,
 `rate_limited`, `upstream_error`. Reads are retried with backoff on 429, 5xx and network
-errors; writes only on 429. Huntress allows about 60 API requests per minute.
+errors; a write is sent once, and an unclear outcome is reported as such. Huntress allows about 60 API requests per minute.
 
 ## Run locally
 

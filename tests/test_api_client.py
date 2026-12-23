@@ -94,11 +94,11 @@ async def test_get_retries_5xx_but_writes_do_not():
     assert len(rec.calls("agents", "GET")) == 2 and len(rec.calls("organizations", "POST")) == 1
 
 
-async def test_429_is_retried_for_writes():
-    replies = iter([httpx.Response(429, headers={"Retry-After": "1"}), httpx.Response(201, json={"organization": {"id": 1}})])
-    rec = Recorder({"POST organizations": lambda r: next(replies)})
-    assert await _client(rec).post("organizations", {"name": "A", "key": "a"}) == {"organization": {"id": 1}}
-    assert len(rec.requests) == 2
+async def test_429_is_not_retried_for_writes():
+    rec = Recorder({"POST organizations": lambda r: httpx.Response(429, headers={"Retry-After": "1"})})
+    with pytest.raises(HuntressError):
+        await _client(rec).post("organizations", {"name": "A", "key": "a"})
+    assert len(rec.requests) == 1
 
 
 async def test_errors_are_readable(monkeypatch):
