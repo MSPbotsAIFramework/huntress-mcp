@@ -212,8 +212,9 @@ class HuntressClient:
                     raise _write_error(0, sent=not isinstance(exc, _NOT_SENT)) from exc
                 raise error
             assert resp is not None
-            if resp.status_code >= 400:
-                if write and (resp.status_code >= 500 or resp.status_code == 408):
+            # An unfollowed redirect is no confirmation either.
+            if resp.status_code >= 400 or (write and resp.status_code >= 300):
+                if write and (resp.status_code >= 500 or resp.status_code == 408 or resp.status_code < 400):
                     raise _write_error(resp.status_code, detail=_error_message(resp, path))
                 raise HuntressError(resp.status_code, _error_message(resp, path), write=write)
             if not resp.content or not resp.content.strip():
