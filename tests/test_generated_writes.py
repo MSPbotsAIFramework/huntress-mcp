@@ -40,7 +40,8 @@ def _val(p):
 def _args(op):
     a = {p["py"]: _val(p) for p in op["params"] if p["req"]}
     if op["body"]:
-        a["body"] = {"k": "v"}
+        a["body"] = ({"esql": "FROM logs | KEEP host", "range_start": "a", "range_end": "b"}
+                     if op["name"] == "huntress_execute_esql_query" else {"k": "v"})
     return a
 
 

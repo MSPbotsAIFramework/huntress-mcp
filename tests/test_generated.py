@@ -111,6 +111,8 @@ def _val(p):
 
 def _body(op):
     k = op["body"]["kind"]
+    if op["name"] == "huntress_execute_esql_query":
+        return {"esql": "FROM logs | KEEP host", "range_start": "a", "range_end": "b"}
     return "<x/>" if k == "text" else {"k": "v"}
 
 

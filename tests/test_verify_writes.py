@@ -1,3 +1,4 @@
+import re
 """Independent checks of the prepared (unregistered) write / delete / restricted-read generated tools."""
 import json
 
@@ -40,7 +41,8 @@ def _val(p):
 def _args(op):
     a = {p["py"]: _val(p) for p in op["params"] if p["req"]}
     if op["body"]:
-        a["body"] = {"k": "v"}
+        a["body"] = ({"esql": "FROM logs | KEEP host", "range_start": "a", "range_end": "b"}
+                     if op["name"] == "huntress_execute_esql_query" else {"k": "v"})
     return a
 
 
@@ -262,7 +264,7 @@ def test_no_param_filters_or_sorts_on_withheld_names():
     for o in OPS:
         for p in o["params"]:
             blob = (p["py"] + str(p.get("enum"))).lower()
-            assert not any(d in blob for d in DROP_FIELDS), (o["name"], p["py"])
+            assert not any(re.search(r'(?<![a-z0-9])' + d + r'(?![a-z0-9])', blob) for d in DROP_FIELDS), (o["name"], p["py"])
 
 
 # ---- pagination

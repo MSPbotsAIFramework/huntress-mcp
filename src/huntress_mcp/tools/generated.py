@@ -77,13 +77,29 @@ def withheld_in_query(text: str) -> str | None:
     return None
 
 
+_ESQL_KEYS = frozenset({"esql", "page_token", "range_start", "range_end"})
+
+
+def _all_strings(o: Any):
+    """Yield every string (keys and values) at any depth."""
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for k, v in o.items():
+            yield from _all_strings(k)
+            yield from _all_strings(v)
+    elif isinstance(o, (list, tuple)):
+        for v in o:
+            yield from _all_strings(v)
+
+
 def slim(o: Any, depth: int = 0) -> Any:
     """Drop DROP_FIELDS and empty values, cap long strings and lists so responses stay small."""
     if isinstance(o, dict):
         o = _strip_columnar(o)
         out = {}
         for k, v in o.items():
-            if str(k).lower() in DROP_FIELDS:
+            if _withheld_name(k):
                 continue
             v = slim(v, depth + 1)
             if v is None or v == "" or v == [] or v == {}:
@@ -201,8 +217,10 @@ def _build_fn(op, client_factory, check_grant, guard=None):
         if gated and (check_grant is None or check_grant(op["name"]) is not True):
             return error_envelope("unauthorized", "Explicit grant required")
         q = kw.get("body")
-        if isinstance(q, dict) and isinstance(q.get("esql"), str):  # free-form query: it must not name a withheld field
-            hit = withheld_in_query(q["esql"])
+        if op["name"] == "huntress_execute_esql_query":  # free-form query: it must not name a withheld field
+            if not isinstance(q, dict) or not isinstance(q.get("esql"), str) or set(q) - _ESQL_KEYS:
+                return error_envelope("invalid_argument", "Body must be an object with a string 'esql' and only the keys esql, page_token, range_start, range_end.")
+            hit = next((h for t in _all_strings(q) if (h := withheld_in_query(t))), None)
             if hit:
                 return error_envelope("invalid_argument", f"This query names '{hit}', which is withheld by this server. Remove it and use KEEP with other fields; withheld columns are also removed from every answer.")
         client = client_factory()
